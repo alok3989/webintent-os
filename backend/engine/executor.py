@@ -7,7 +7,16 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from engine.policy import ANALYST_REFUND_LIMIT_INR, validate_step
-from models import AuditLog, GatewayLog, Payment
+from models import GatewayLog, Payment
+from security import record_audit_log
+
+
+def _sanitize_csv_cell(value: Any) -> str:
+    """Neutralize spreadsheet formula prefixes to prevent CSV formula injection."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
 
 
 def _serialize_payment(payment: Payment) -> Dict[str, Any]:
@@ -120,7 +129,15 @@ def _execute_export_report(params: Dict[str, Any], db: Session) -> Dict[str, Any
     writer = csv.writer(buf)
     writer.writerow(["id", "order_id", "customer_name", "amount", "status", "gateway_error_code", "created_at"])
     for p in matches:
-        writer.writerow([p.id, p.order_id, p.customer_name, p.amount, p.status, p.gateway_error_code or "", p.created_at.isoformat()])
+        writer.writerow([
+            _sanitize_csv_cell(p.id),
+            _sanitize_csv_cell(p.order_id),
+            _sanitize_csv_cell(p.customer_name),
+            _sanitize_csv_cell(p.amount),
+            _sanitize_csv_cell(p.status),
+            _sanitize_csv_cell(p.gateway_error_code or ""),
+            _sanitize_csv_cell(p.created_at.isoformat()),
+        ])
 
     return {
         "format": params.get("format", "csv"),
@@ -237,6 +254,29 @@ def execute_plan(
             payment = db.query(Payment).filter(Payment.id == payment_id).first()
             if payment is None:
                 raise ValueError(f"Payment '{payment_id}' not found")
+
+            # Idempotency & Double-Refund Guard
+            if payment.status == "REFUNDED":
+                double_refund_policy = {
+                    "allowed": False,
+                    "code": "ALREADY_REFUNDED",
+                    "reason": f"Payment '{payment.id}' is already REFUNDED. Duplicate refund blocked.",
+                }
+                overall_status = "BLOCKED"
+                blocked_reason = double_refund_policy
+                step_results.append(
+                    {
+                        "step_id": step_id,
+                        "action": action,
+                        "label": step.get("label"),
+                        "status": "BLOCKED",
+                        "policy": double_refund_policy,
+                        "ui_effect": ui_effect,
+                        "output": None,
+                        "error": double_refund_policy["reason"],
+                    }
+                )
+                break
 
             original_status = payment.status
             original_note = payment.note
@@ -387,7 +427,8 @@ def execute_plan(
     if blocked_reason is not None:
         state_diff["blocked_reason"] = blocked_reason
 
-    audit_entry = AuditLog(
+    audit_entry = record_audit_log(
+        db,
         intent_id=intent_id,
         raw_query=raw_query,
         role=role,
@@ -395,9 +436,6 @@ def execute_plan(
         status=overall_status,
         state_diff_json=json.dumps(state_diff),
     )
-    db.add(audit_entry)
-    db.commit()
-    db.refresh(audit_entry)
 
     return {
         "intent_id": intent_id,
@@ -406,6 +444,8 @@ def execute_plan(
         "status": overall_status,
         "blocked_reason": blocked_reason,
         "audit_log_id": audit_entry.id,
+        "prev_hash": audit_entry.prev_hash,
+        "entry_hash": audit_entry.entry_hash,
         "state_diff": state_diff,
         "steps": step_results,
         "updated_payments": [_serialize_payment(p) for p in mutated_payments],

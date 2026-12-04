@@ -38,7 +38,15 @@ export interface AuditLog {
   plan_json: string;
   status: "SUCCESS" | "BLOCKED" | "ROLLED_BACK";
   state_diff_json: string;
+  prev_hash?: string;
+  entry_hash?: string;
   created_at: string;
+}
+
+export interface AuditVerifyResponse {
+  valid: boolean;
+  checked_entries: number;
+  broken_entry_id?: number | null;
 }
 
 export interface WorkflowUiEffect {
@@ -68,6 +76,7 @@ export interface WorkflowPlan {
   raw_query: string;
   summary: string;
   steps: WorkflowStep[];
+  plan_signature?: string;
 }
 
 export interface PolicyResult {
@@ -110,6 +119,24 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => response.statusText);
+    try {
+      const parsed = JSON.parse(errorText) as {
+        detail?: string | { code?: string; message?: string };
+      };
+      if (typeof parsed.detail === "string") {
+        throw new Error(parsed.detail);
+      }
+      if (parsed.detail && typeof parsed.detail === "object") {
+        const prefix = parsed.detail.code ? `[${parsed.detail.code}] ` : "";
+        throw new Error(
+          `${prefix}${parsed.detail.message ?? response.statusText}`
+        );
+      }
+    } catch (inner) {
+      if (inner instanceof Error && !inner.message.startsWith("API ")) {
+        throw inner;
+      }
+    }
     throw new Error(`API ${response.status}: ${errorText}`);
   }
 
@@ -155,6 +182,8 @@ export const api = {
     request<GatewayLog[]>(`/api/payments/${encodeURIComponent(paymentId)}/logs`),
 
   getAuditLogs: () => request<AuditLog[]>("/api/audit"),
+
+  verifyAuditChain: () => request<AuditVerifyResponse>("/api/audit/verify"),
 
   resetDatabase: () =>
     request<{ status: string; payments_seeded: number }>("/api/reset", {

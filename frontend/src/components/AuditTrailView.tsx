@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  Lock,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Undo2,
 } from "lucide-react";
-import type { AuditLog } from "../lib/api";
+import { api } from "../lib/api";
+import type { AuditLog, AuditVerifyResponse } from "../lib/api";
 import { formatTimestamp, prettyJson } from "../lib/format";
 import { useAppStore } from "../store/useAppStore";
 
@@ -112,21 +114,63 @@ export function AuditTrailView() {
 
   const [expandedPlan, setExpandedPlan] = useState<Record<number, boolean>>({});
   const [expandedDiff, setExpandedDiff] = useState<Record<number, boolean>>({});
+  const [chainStatus, setChainStatus] = useState<AuditVerifyResponse | null>(
+    null
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .verifyAuditChain()
+      .then((res) => {
+        if (!cancelled) setChainStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled) setChainStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auditLogs.length]);
+
+  const handleRefresh = () => {
+    void fetchAuditLogs();
+    void api
+      .verifyAuditChain()
+      .then((res) => setChainStatus(res))
+      .catch(() => setChainStatus(null));
+  };
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between rounded-xl border border-zinc-200/80 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
         <div>
-          <h2 className="text-sm font-semibold text-zinc-900">
-            Immutable Intent Audit Trail
-          </h2>
-          <p className="text-xs text-zinc-500">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-sm font-semibold text-zinc-900">
+              Immutable Intent Audit Trail
+            </h2>
+            {chainStatus && (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                  chainStatus.valid
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-rose-200 bg-rose-50 text-rose-700"
+                }`}
+              >
+                <Lock className="h-3 w-3" />
+                {chainStatus.valid
+                  ? `Chain Verified (SHA-256) · ${chainStatus.checked_entries}`
+                  : `Chain Integrity Error (#${chainStatus.broken_entry_id ?? "?"})`}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs text-zinc-500">
             Every compiled DAG, RBAC policy verdict, and state mutation diff ordered newest first.
           </p>
         </div>
         <button
           type="button"
-          onClick={() => void fetchAuditLogs()}
+          onClick={handleRefresh}
           className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
         >
           <RefreshCw className="h-3.5 w-3.5" />

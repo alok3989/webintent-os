@@ -8,9 +8,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect as sa_inspect
 
 from database import Base, SessionLocal, engine
+from models import AuditLog
 from routes import intent, ops
+from security import SecurityHeadersMiddleware
 from seed import seed_database
 
 load_dotenv()
@@ -19,10 +22,15 @@ _db_initialized = False
 
 
 def ensure_db_initialized() -> None:
-    """Create tables and idempotently seed initial data once per process."""
+    """Create tables (migrating audit_logs if schema changed) and seed initial data once per process."""
     global _db_initialized
     if _db_initialized:
         return
+    inspector = sa_inspect(engine)
+    if inspector.has_table("audit_logs"):
+        existing_cols = {col["name"] for col in inspector.get_columns("audit_logs")}
+        if not {"prev_hash", "entry_hash"}.issubset(existing_cols):
+            AuditLog.__table__.drop(bind=engine)
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
@@ -55,18 +63,14 @@ if "telemetry" in inspect.signature(FastAPI.__init__).parameters:
 
 app = FastAPI(**_fastapi_kwargs)
 
-_cors_origins = [
-    origin.strip()
-    for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
-    if origin.strip()
-]
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_cors_origins,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Accept"],
 )
 
 

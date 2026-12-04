@@ -1,3 +1,4 @@
+import hmac
 from datetime import datetime
 from typing import List, Optional
 
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import AuditLog, GatewayLog, Payment
+from security import GENESIS_HASH, compute_audit_hash
 from seed import seed_database
 
 router = APIRouter(prefix="/api", tags=["ops"])
@@ -47,7 +49,15 @@ class AuditLogOut(BaseModel):
     plan_json: str
     status: str
     state_diff_json: str
+    prev_hash: str
+    entry_hash: str
     created_at: datetime
+
+
+class AuditVerifyResponse(BaseModel):
+    valid: bool
+    checked_entries: int
+    broken_entry_id: Optional[int] = None
 
 
 class ResetResponse(BaseModel):
@@ -113,6 +123,39 @@ def list_audit_logs(db: Session = Depends(get_db)):
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
         .all()
     )
+
+
+@router.get("/audit/verify", response_model=AuditVerifyResponse)
+def verify_audit_chain(db: Session = Depends(get_db)):
+    """Walk the SHA-256 audit log chain from genesis and verify integrity."""
+    entries = db.query(AuditLog).order_by(AuditLog.id.asc()).all()
+    expected_prev = GENESIS_HASH
+
+    for index, entry in enumerate(entries):
+        if not hmac.compare_digest(entry.prev_hash, expected_prev):
+            return AuditVerifyResponse(
+                valid=False,
+                checked_entries=index,
+                broken_entry_id=entry.id,
+            )
+
+        expected_hash = compute_audit_hash(
+            prev_hash=entry.prev_hash,
+            intent_id=entry.intent_id,
+            status=entry.status,
+            plan_json=entry.plan_json,
+            state_diff_json=entry.state_diff_json,
+        )
+        if not hmac.compare_digest(entry.entry_hash, expected_hash):
+            return AuditVerifyResponse(
+                valid=False,
+                checked_entries=index,
+                broken_entry_id=entry.id,
+            )
+
+        expected_prev = entry.entry_hash
+
+    return AuditVerifyResponse(valid=True, checked_entries=len(entries))
 
 
 @router.post("/reset", response_model=ResetResponse)

@@ -58,4 +58,6 @@ class AuditLog(Base):
     plan_json = Column(Text, nullable=False)
     status = Column(String, nullable=False)  # SUCCESS | BLOCKED | ROLLED_BACK
     state_diff_json = Column(Text, nullable=False)
+    prev_hash = Column(String(64), nullable=False)
+    entry_hash = Column(String(64), nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)

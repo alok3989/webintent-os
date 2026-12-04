@@ -53,6 +53,46 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+const FORMULA_PREFIXES = new Set(["=", "+", "-", "@", "\t", "\r"]);
+
+function sanitizeCsvCell(raw: string): string {
+  const safe = FORMULA_PREFIXES.has(raw.charAt(0)) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+function sanitizeCsvContent(csvText: string): string {
+  return csvText
+    .split(/\r?\n/)
+    .map((line) => {
+      if (!line) return line;
+      const cells: string[] = [];
+      let current = "";
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') {
+            current += '"';
+            i += 1;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === "," && !inQuotes) {
+          cells.push(sanitizeCsvCell(current));
+          current = "";
+        } else {
+          current += ch;
+        }
+      }
+      cells.push(sanitizeCsvCell(current));
+      return cells.join(",");
+    })
+    .join("\n");
+}
+
 function buildCsvFromPayments(payments: Payment[]): string {
   const header = [
     "id",
@@ -63,23 +103,23 @@ function buildCsvFromPayments(payments: Payment[]): string {
     "gateway_error_code",
     "created_at",
   ].join(",");
-  const escapeCell = (val: string) => `"${val.replace(/"/g, '""')}"`;
   const rows = payments.map((p) =>
     [
-      p.id,
-      p.order_id,
-      escapeCell(p.customer_name),
-      String(p.amount),
-      p.status,
-      p.gateway_error_code ?? "",
-      p.created_at,
+      sanitizeCsvCell(p.id),
+      sanitizeCsvCell(p.order_id),
+      sanitizeCsvCell(p.customer_name),
+      sanitizeCsvCell(String(p.amount)),
+      sanitizeCsvCell(p.status),
+      sanitizeCsvCell(p.gateway_error_code ?? ""),
+      sanitizeCsvCell(p.created_at),
     ].join(",")
   );
   return [header, ...rows].join("\n");
 }
 
 function triggerCsvDownload(csvContent: string, filename: string): void {
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const safeContent = sanitizeCsvContent(csvContent);
+  const blob = new Blob([safeContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
