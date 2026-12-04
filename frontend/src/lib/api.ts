@@ -1,6 +1,12 @@
-export const API_BASE_URL =
-  (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, "") ||
-  "http://localhost:8000";
+const envApiUrl = (
+  import.meta.env.VITE_API_URL as string | undefined
+)?.trim();
+
+export const API_BASE_URL = envApiUrl
+  ? envApiUrl.replace(/\/+$/, "")
+  : import.meta.env.DEV
+    ? "http://localhost:8000"
+    : "";
 
 export type PaymentStatus = "CAPTURED" | "FAILED" | "REFUNDED" | "PENDING";
 

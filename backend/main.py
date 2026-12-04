@@ -1,8 +1,11 @@
 import os
+import sys
 from contextlib import asynccontextmanager
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import Base, SessionLocal, engine
@@ -11,16 +14,27 @@ from seed import seed_database
 
 load_dotenv()
 
+_db_initialized = False
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    """Create database tables and seed initial data on startup."""
+
+def ensure_db_initialized() -> None:
+    """Create tables and idempotently seed initial data once per process."""
+    global _db_initialized
+    if _db_initialized:
+        return
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         seed_database(db, force=False)
+        _db_initialized = True
     finally:
         db.close()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Create database tables and seed initial data on startup."""
+    ensure_db_initialized()
     yield
 
 
@@ -45,11 +59,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def _init_db_middleware(request: Request, call_next):
+    ensure_db_initialized()
+    return await call_next(request)
+
+
 app.include_router(ops.router)
 app.include_router(intent.router)
 
 
 @app.get("/health")
+@app.get("/api/health")
 def health_check():
     """Lightweight health check endpoint."""
     return {"status": "ok"}
