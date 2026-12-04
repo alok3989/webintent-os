@@ -1,3 +1,4 @@
+import inspect
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -38,12 +39,21 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(
-    title="WebIntentOS Backend",
-    description="FinTech Operations Console driven by an Intent Execution Engine",
-    version="0.1.0",
-    lifespan=lifespan,
-)
+_fastapi_kwargs = {
+    "title": "WebIntentOS Backend",
+    "description": "FinTech Operations Console driven by an Intent Execution Engine",
+    "version": "0.1.0",
+    "lifespan": lifespan,
+}
+if "telemetry" in inspect.signature(FastAPI.__init__).parameters:
+    _fastapi_kwargs["telemetry"] = {
+        "tracing": False,
+        "metrics": False,
+        "logs": False,
+        "operation_spans": False,
+    }
+
+app = FastAPI(**_fastapi_kwargs)
 
 _cors_origins = [
     origin.strip()
